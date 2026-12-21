@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from collections.abc import Callable, Sequence
 from datetime import date, datetime, timezone
@@ -12,23 +11,28 @@ from certready import __version__
 from certready.analyze import (
     DEFAULT_TARGET_LIFETIME,
     TARGET_LIFETIMES,
-    Analysis,
-    HostReport,
     analyze,
-    max_validity,
-    next_reduction,
     subjects_from,
 )
-from certready.certinfo import CertInfo, MissingCryptographyError, require_cryptography
-from certready.collect import (
-    DEFAULT_TIMEOUT,
-    DEFAULT_WORKERS,
-    ContextError,
-    TargetResult,
-    collect,
+from certready.certinfo import MissingCryptographyError, require_cryptography
+from certready.collect import DEFAULT_TIMEOUT, DEFAULT_WORKERS, ContextError, collect
+from certready.explain import GUIDANCE, UnknownTopicError, explain
+from certready.files import read_cert_paths
+from certready.report import (
+    FAIL_ON,
+    FORMATS,
+    BaselineError,
+    Scan,
+    diff,
+    load_baseline,
+    render,
+    render_json,
+    should_fail,
 )
-from certready.files import FileResult, read_cert_paths
 from certready.targets import COMMON_PORTS, Target, TargetError, expand_targets, parse_ports
+
+#: Exit codes: 0 success, 1 ``--fail-on`` threshold reached, 2 usage or input error.
+EXIT_FAIL_ON = 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -132,7 +136,42 @@ def build_parser() -> argparse.ArgumentParser:
         help="certificate lifetime to be ready for: "
         f"{'/'.join(map(str, TARGET_LIFETIMES))} (default {DEFAULT_TARGET_LIFETIME})",
     )
-    scan.add_argument("--json", action="store_true", help="print results and analysis as JSON")
+    scan.add_argument(
+        "--format",
+        choices=FORMATS,
+        default="table",
+        help="report format (default table); html is one self-contained page",
+    )
+    scan.add_argument("--json", action="store_true", help="same as --format json")
+    scan.add_argument("-o", "--output", metavar="FILE", help="write the report to FILE")
+    scan.add_argument(
+        "--baseline",
+        metavar="FILE",
+        help="compare with an earlier JSON report or saved baseline: new, changed, fixed",
+    )
+    scan.add_argument(
+        "--save-baseline",
+        metavar="FILE",
+        help="save this scan as a JSON baseline for a later --baseline",
+    )
+    scan.add_argument(
+        "--fail-on",
+        choices=FAIL_ON,
+        help=f"exit {EXIT_FAIL_ON} if any finding is at least this severe (with --baseline: "
+        "only new or worsened findings)",
+    )
+
+    explain_parser = sub.add_parser(
+        "explain",
+        help="print remediation guidance for finding codes",
+        description="Print practical remediation guidance. Text only: nothing is changed.",
+    )
+    explain_parser.add_argument(
+        "topics",
+        nargs="*",
+        metavar="CODE",
+        help=f"finding code or topic (default: all): {', '.join(GUIDANCE)}",
+    )
     return parser
 
 
@@ -171,55 +210,16 @@ def resolve_targets(args: argparse.Namespace) -> list[Target]:
     )
 
 
-def _describe(cert: CertInfo | None) -> str:
-    if cert is None:
-        return ""
-    name = cert.subject_cn or (cert.sans[0] if cert.sans else cert.subject)
-    acme = f" acme={cert.acme_ca}" + ("?" if cert.acme_hint == "heuristic" else "")
-    return (
-        f"{name} issuer={cert.issuer_cn or cert.issuer} "
-        f"expires={cert.not_after:%Y-%m-%d} ({cert.days_until_expiry}d) "
-        f"lifetime={cert.lifetime_days:g}d key={cert.key_type}"
-        f"{cert.key_size or ''}{acme if cert.acme_ca else ''}"
-    )
+class OutputError(OSError):
+    """Raised when a report or baseline file cannot be written."""
 
 
-def _tls_line(result: TargetResult) -> str:
-    if result.status != "ok":
-        return f"{result.target}  {result.status}  {result.error}"
-    trust = {True: "trusted", False: "untrusted", None: "trust-unknown"}[result.trusted]
-    return f"{result.target}  ok  {result.tls_version}  {trust}  {_describe(result.leaf)}"
-
-
-def _file_line(result: FileResult) -> str:
-    if result.status != "ok":
-        return f"{result.path}  {result.status}  {result.error}"
-    return f"{result.path}  ok  {len(result.certs)} cert(s)  {_describe(result.leaf)}"
-
-
-def _finding_lines(report: HostReport | None) -> list[str]:
-    if report is None:
-        return []
-    return [f"    {f.severity:<9} {f.code}: {f.message}" for f in report.findings]
-
-
-def _summary_lines(analysis: Analysis) -> list[str]:
-    s, day = analysis.summary, analysis.as_of.date()
-    grades = ", ".join(f"{count} {grade}" for grade, count in s.grades.items())
-    ready = "n/a" if s.percent_ready is None else f"{s.percent_ready:g}%"
-    step = next_reduction(day)
-    policy = f"max validity {max_validity(day)}d" + (f", {step[1]}d from {step[0]}" if step else "")
-    w = s.workload
-    lines = [
-        f"summary: {s.total} graded ({grades}), {ready} ready, {s.unscanned} without a cert",
-        f"policy as of {day}: {policy}; target {analysis.target_lifetime}d",
-        f"renewals/year for {w.certificates} cert(s): {w.now:g} now, {w.at_47:g} at 47d; "
-        f"{w.manual_certificates} manual-looking: {w.manual_now:g} now, "
-        f"{w.manual_at_47:g} at 47d",
-    ]
-    if s.worst:
-        lines.append(f"worst: {', '.join(s.worst)}")
-    return lines
+def _write(path: str, text: str) -> None:
+    try:
+        with open(path, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+    except OSError as exc:
+        raise OutputError(f"cannot write {path}: {exc.strerror or exc}") from exc
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
@@ -229,6 +229,8 @@ def cmd_scan(args: argparse.Namespace) -> int:
             print(target)
         return 0
     require_cryptography()
+    # Read the baseline first: it may be the same file --save-baseline overwrites.
+    baseline = load_baseline(args.baseline) if args.baseline else None
     results = collect(
         targets, workers=args.workers, timeout=args.timeout, sni=args.sni, cafile=args.ca_file
     )
@@ -236,24 +238,24 @@ def cmd_scan(args: argparse.Namespace) -> int:
     subjects, unscanned = subjects_from(results, file_results, custom_ca=bool(args.ca_file))
     as_of = args.as_of or datetime.now(timezone.utc)
     analysis = analyze(subjects, as_of, args.target_lifetime, unscanned)
-    if args.json:
-        data = {
-            "targets": [r.to_dict() for r in results],
-            "files": [r.to_dict() for r in file_results],
-            "analysis": analysis.to_dict(),
-        }
-        print(json.dumps(data, indent=2))
-        return 0
-    reports = {h.subject.label: h for h in analysis.hosts}
-    for result in results:
-        report = reports.get(str(result.target))
-        grade = f"  {report.grade}" if report else ""
-        print(_tls_line(result) + grade, *_finding_lines(report), sep="\n")
-    for file_result in file_results:
-        report = reports.get(file_result.path)
-        grade = f"  {report.grade}" if report else ""
-        print(_file_line(file_result) + grade, *_finding_lines(report), sep="\n")
-    print("\n".join(_summary_lines(analysis)))
+    changes = diff(baseline, analysis) if baseline is not None else None
+    scan = Scan(results, file_results, analysis, changes)
+    fmt = "json" if args.json else args.format
+    text = render(scan, fmt)
+    if args.output:
+        _write(args.output, text)
+        print(f"certready: wrote {fmt} report to {args.output}", file=sys.stderr)
+    else:
+        sys.stdout.write(text)
+    if args.save_baseline:
+        _write(args.save_baseline, render_json(scan))
+    if args.fail_on and should_fail(analysis, args.fail_on, changes):
+        return EXIT_FAIL_ON
+    return 0
+
+
+def cmd_explain(args: argparse.Namespace) -> int:
+    print(explain(args.topics), end="")
     return 0
 
 
@@ -264,7 +266,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.print_help()
         return 0
     try:
+        if args.command == "explain":
+            return cmd_explain(args)
         return cmd_scan(args)
-    except (TargetError, MissingCryptographyError, ContextError) as exc:
+    except (
+        TargetError,
+        MissingCryptographyError,
+        ContextError,
+        BaselineError,
+        OutputError,
+        UnknownTopicError,
+    ) as exc:
         print(f"certready: error: {exc}", file=sys.stderr)
         return 2
