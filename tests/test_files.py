@@ -30,7 +30,7 @@ def test_directory_walk(tmp_path: Path) -> None:
     (tmp_path / "a.key").write_bytes(cert.key_pem)
     (tmp_path / "notes.txt").write_text("hello")
     (tmp_path / "store.pfx").write_bytes(b"\x30\x82")
-    (tmp_path / "broken.crt").write_text("-----BEGIN PRIVATE KEY-----\nxx\n")
+    (tmp_path / "broken.crt").write_text("not a certificate")
 
     results = read_cert_paths([tmp_path, tmp_path / "a.pem"])
     by_name = {Path(r.path).name: r for r in results}
@@ -39,6 +39,11 @@ def test_directory_walk(tmp_path: Path) -> None:
     assert by_name["b.CER"].status == "ok"
     assert by_name["broken.crt"].status == "not_certificate"
     assert by_name["store.pfx"].status == "unsupported"
+    # Key-only PEM files are skipped in directories but reported when named explicitly.
+    (tmp_path / "privkey.pem").write_bytes(cert.key_pem)
+    assert "privkey.pem" not in {Path(r.path).name for r in read_cert_paths([tmp_path])}
+    explicit = read_cert_paths([tmp_path, tmp_path / "privkey.pem"])
+    assert [r.status for r in explicit if Path(r.path).name == "privkey.pem"] == ["not_certificate"]
 
 
 def test_explicit_file_any_extension_and_errors(tmp_path: Path) -> None:

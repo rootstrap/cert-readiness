@@ -218,4 +218,8 @@ def parse_der(der: bytes, now: datetime | None = None) -> CertInfo:
         cert = x509.load_der_x509_certificate(der)
     except ValueError as exc:
         raise CertParseError(f"not a DER certificate: {exc}") from exc
-    return _from_x509(cert, der, now or datetime.now(timezone.utc))
+    try:
+        # Some fields (names, dates) are decoded lazily and can fail on malformed certs.
+        return _from_x509(cert, der, now or datetime.now(timezone.utc))
+    except ValueError as exc:
+        raise CertParseError(f"malformed certificate: {exc}") from exc

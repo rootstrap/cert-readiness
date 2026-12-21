@@ -187,8 +187,15 @@ def test_cli_cert_file_only(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     pki = make_pki(tmp_path)
     assert main(["scan", "--cert-file", str(tmp_path)]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 3  # chain + root PEM; the key file is not a certificate suffix
+    assert len(lines) == 2  # chain + root; the key PEM in the directory is skipped
     assert any(line.startswith(f"{pki.chain_file}  ok  2 cert(s)  localhost ") for line in lines)
+
+
+def test_cli_bad_ca_file(pki: PKI, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with Server(context=server_context(pki)) as server:
+        rc = main(["scan", f"127.0.0.1:{server.port}", "--ca-file", str(tmp_path / "nope.pem")])
+    assert rc == 2
+    assert "cannot load CA file" in capsys.readouterr().err
 
 
 def test_cli_requires_cryptography(

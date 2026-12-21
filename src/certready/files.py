@@ -27,6 +27,7 @@ MAX_FILE_BYTES = 10 * 1024 * 1024
 
 FileStatus = Literal["ok", "unreadable", "not_certificate", "unsupported"]
 
+_NO_CERT_BLOCK = "no CERTIFICATE block found"
 _PEM_RE = re.compile(rb"-----BEGIN CERTIFICATE-----(.+?)-----END CERTIFICATE-----", re.DOTALL)
 
 
@@ -82,30 +83,36 @@ def read_cert_file(path: str | Path, now: datetime | None = None) -> FileResult:
     except CertParseError as exc:
         return FileResult(str(path), "not_certificate", str(exc))
     if not certs:
-        return FileResult(str(path), "not_certificate", "no CERTIFICATE block found")
+        return FileResult(str(path), "not_certificate", _NO_CERT_BLOCK)
     return FileResult(str(path), "ok", certs=certs)
 
 
-def _walk(path: Path) -> Iterator[Path]:
-    """Yield ``path`` if it is a file, or the certificate-like files under a directory."""
+def _walk(path: Path) -> Iterator[tuple[Path, bool]]:
+    """Yield ``(file, explicit)``: ``path`` itself, or the certificate-like files under it."""
     if not path.is_dir():
-        yield path
+        yield path, True
         return
     suffixes = CERT_SUFFIXES | PKCS12_SUFFIXES
     for root, dirs, files in os.walk(path):
         dirs.sort()
         for name in sorted(files):
             if Path(name).suffix.lower() in suffixes:
-                yield Path(root, name)
+                yield Path(root, name), False
 
 
 def read_cert_paths(paths: Iterable[str | Path]) -> list[FileResult]:
-    """Read files and (recursively) directories, skipping duplicates."""
+    """Read files and (recursively) directories, skipping duplicates.
+
+    In directories, PEM files without a certificate (e.g. ``privkey.pem``) are skipped
+    silently; explicitly listed files always get a result.
+    """
     now = datetime.now(timezone.utc)
-    seen: dict[str, FileResult] = {}
+    seen: dict[str, FileResult | None] = {}
     for path in paths:
-        for file in _walk(Path(path)):
+        for file, explicit in _walk(Path(path)):
             key = os.path.normcase(os.path.abspath(file))
-            if key not in seen:
-                seen[key] = read_cert_file(file, now)
-    return list(seen.values())
+            if seen.get(key) is None and (explicit or key not in seen):
+                result = read_cert_file(file, now)
+                is_key_file = result.status == "not_certificate" and result.error == _NO_CERT_BLOCK
+                seen[key] = None if is_key_file and not explicit else result
+    return [result for result in seen.values() if result is not None]

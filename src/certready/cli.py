@@ -9,7 +9,13 @@ from collections.abc import Callable, Sequence
 
 from certready import __version__
 from certready.certinfo import CertInfo, MissingCryptographyError, require_cryptography
-from certready.collect import DEFAULT_TIMEOUT, DEFAULT_WORKERS, TargetResult, collect
+from certready.collect import (
+    DEFAULT_TIMEOUT,
+    DEFAULT_WORKERS,
+    ContextError,
+    TargetResult,
+    collect,
+)
 from certready.files import FileResult, read_cert_paths
 from certready.targets import COMMON_PORTS, Target, TargetError, expand_targets, parse_ports
 
@@ -190,6 +196,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     try:
         return cmd_scan(args)
-    except (TargetError, MissingCryptographyError) as exc:
+    except (TargetError, MissingCryptographyError, ContextError) as exc:
         print(f"certready: error: {exc}", file=sys.stderr)
         return 2

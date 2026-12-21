@@ -177,24 +177,39 @@ def _handshake(
             raise _Failure("handshake_error", f"TLS handshake failed: {exc}") from exc
 
 
+class ContextError(ValueError):
+    """Raised when the verification trust store (``cafile``) cannot be loaded."""
+
+
+def _contexts(cafile: str | None) -> tuple[ssl.SSLContext, ssl.SSLContext]:
+    try:
+        return audit_context(), verify_context(cafile)
+    except (OSError, ssl.SSLError) as exc:
+        detail = getattr(exc, "strerror", None) or exc
+        raise ContextError(f"cannot load CA file {cafile!r}: {detail}") from exc
+
+
 def inspect(
     target: Target,
     timeout: float = DEFAULT_TIMEOUT,
     sni: str | None = None,
     cafile: str | None = None,
     now: datetime | None = None,
+    contexts: tuple[ssl.SSLContext, ssl.SSLContext] | None = None,
 ) -> TargetResult:
     """Inspect one target. Never raises for network or TLS problems.
 
     ``sni`` overrides the server name sent; by default host names are sent as SNI and IP
-    addresses are not.
+    addresses are not. ``contexts`` (audit, verify) can be shared across calls; otherwise
+    they are built here and :class:`ContextError` is raised for an unusable ``cafile``.
     """
+    audit_ctx, verify_ctx = contexts or _contexts(cafile)
     if sni is None and not _is_ip(target.host):
         sni = target.host
     result = TargetResult(target, "ok", sni=sni)
     try:
         result.tls_version, ders, result.chain_complete = _handshake(
-            target, audit_context(), sni, timeout
+            target, audit_ctx, sni, timeout
         )
     except _Failure as exc:
         result.status, result.error = exc.status, str(exc)
@@ -209,7 +224,7 @@ def inspect(
             break
 
     try:
-        _handshake(target, verify_context(cafile), sni, timeout)
+        _handshake(target, verify_ctx, sni, timeout)
         result.trusted = True
     except ssl.SSLCertVerificationError as exc:
         result.trusted = False
@@ -226,9 +241,15 @@ def collect(
     sni: str | None = None,
     cafile: str | None = None,
 ) -> list[TargetResult]:
-    """Inspect ``targets`` concurrently; results come back in input order."""
+    """Inspect ``targets`` concurrently; results come back in input order.
+
+    Raises :class:`ContextError` up front if ``cafile`` cannot be loaded.
+    """
     if not targets:
         return []
+    contexts = _contexts(cafile)  # built once, on this thread, and shared by the workers
     now = datetime.now(timezone.utc)
     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(targets)))) as pool:
-        return list(pool.map(lambda t: inspect(t, timeout, sni, cafile, now), targets))
+        return list(
+            pool.map(lambda t: inspect(t, timeout, sni, now=now, contexts=contexts), targets)
+        )
