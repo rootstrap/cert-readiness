@@ -6,8 +6,19 @@ import argparse
 import json
 import sys
 from collections.abc import Callable, Sequence
+from datetime import date, datetime, timezone
 
 from certready import __version__
+from certready.analyze import (
+    DEFAULT_TARGET_LIFETIME,
+    TARGET_LIFETIMES,
+    Analysis,
+    HostReport,
+    analyze,
+    max_validity,
+    next_reduction,
+    subjects_from,
+)
 from certready.certinfo import CertInfo, MissingCryptographyError, require_cryptography
 from certready.collect import (
     DEFAULT_TIMEOUT,
@@ -106,7 +117,22 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="FILE",
         help="check trust against this PEM CA bundle instead of the system trust store",
     )
-    scan.add_argument("--json", action="store_true", help="print raw results as JSON")
+    scan.add_argument(
+        "--as-of",
+        type=_as_of,
+        metavar="YYYY-MM-DD",
+        help="grade as if today were this date, 00:00 UTC (default: now)",
+    )
+    scan.add_argument(
+        "--target-lifetime",
+        type=int,
+        choices=TARGET_LIFETIMES,
+        default=DEFAULT_TARGET_LIFETIME,
+        metavar="DAYS",
+        help="certificate lifetime to be ready for: "
+        f"{'/'.join(map(str, TARGET_LIFETIMES))} (default {DEFAULT_TARGET_LIFETIME})",
+    )
+    scan.add_argument("--json", action="store_true", help="print results and analysis as JSON")
     return parser
 
 
@@ -121,6 +147,14 @@ def _positive(kind: type[int] | type[float]) -> Callable[[str], float]:
         return value
 
     return parse
+
+
+def _as_of(text: str) -> datetime:
+    try:
+        day = date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid date {text!r}, expected YYYY-MM-DD") from None
+    return datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
 
 
 def resolve_targets(args: argparse.Namespace) -> list[Target]:
@@ -163,6 +197,31 @@ def _file_line(result: FileResult) -> str:
     return f"{result.path}  ok  {len(result.certs)} cert(s)  {_describe(result.leaf)}"
 
 
+def _finding_lines(report: HostReport | None) -> list[str]:
+    if report is None:
+        return []
+    return [f"    {f.severity:<9} {f.code}: {f.message}" for f in report.findings]
+
+
+def _summary_lines(analysis: Analysis) -> list[str]:
+    s, day = analysis.summary, analysis.as_of.date()
+    grades = ", ".join(f"{count} {grade}" for grade, count in s.grades.items())
+    ready = "n/a" if s.percent_ready is None else f"{s.percent_ready:g}%"
+    step = next_reduction(day)
+    policy = f"max validity {max_validity(day)}d" + (f", {step[1]}d from {step[0]}" if step else "")
+    w = s.workload
+    lines = [
+        f"summary: {s.total} graded ({grades}), {ready} ready, {s.unscanned} without a cert",
+        f"policy as of {day}: {policy}; target {analysis.target_lifetime}d",
+        f"renewals/year for {w.certificates} cert(s): {w.now:g} now, "
+        f"{w.at_target:g} at {analysis.target_lifetime}d "
+        f"({w.manual_at_target:g} for {w.manual_certificates} manual-looking)",
+    ]
+    if s.worst:
+        lines.append(f"worst: {', '.join(s.worst)}")
+    return lines
+
+
 def cmd_scan(args: argparse.Namespace) -> int:
     targets = resolve_targets(args)
     if args.list_targets:
@@ -174,17 +233,27 @@ def cmd_scan(args: argparse.Namespace) -> int:
         targets, workers=args.workers, timeout=args.timeout, sni=args.sni, cafile=args.ca_file
     )
     file_results = read_cert_paths(args.cert_files)
+    subjects, unscanned = subjects_from(results, file_results)
+    as_of = args.as_of or datetime.now(timezone.utc)
+    analysis = analyze(subjects, as_of, args.target_lifetime, unscanned)
     if args.json:
         data = {
             "targets": [r.to_dict() for r in results],
             "files": [r.to_dict() for r in file_results],
+            "analysis": analysis.to_dict(),
         }
         print(json.dumps(data, indent=2))
-    else:
-        for result in results:
-            print(_tls_line(result))
-        for file_result in file_results:
-            print(_file_line(file_result))
+        return 0
+    reports = {h.subject.label: h for h in analysis.hosts}
+    for result in results:
+        report = reports.get(str(result.target))
+        grade = f"  {report.grade}" if report else ""
+        print(_tls_line(result) + grade, *_finding_lines(report), sep="\n")
+    for file_result in file_results:
+        report = reports.get(file_result.path)
+        grade = f"  {report.grade}" if report else ""
+        print(_file_line(file_result) + grade, *_finding_lines(report), sep="\n")
+    print("\n".join(_summary_lines(analysis)))
     return 0
 
 
