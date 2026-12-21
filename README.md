@@ -16,4 +16,4 @@ python3 -m venv .venv
 .venv/bin/pytest
 ```
 
-The runtime uses only the Python 3.9+ standard library; `cryptography` is needed only for tests and optional certificate parsing.
+The runtime uses only the Python 3.9+ standard library. `cryptography` is needed only for tests (`dev` extra) and optional certificate parsing (`pip install "certready[crypto]"`).
