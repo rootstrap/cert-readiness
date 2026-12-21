@@ -213,9 +213,9 @@ def _summary_lines(analysis: Analysis) -> list[str]:
     lines = [
         f"summary: {s.total} graded ({grades}), {ready} ready, {s.unscanned} without a cert",
         f"policy as of {day}: {policy}; target {analysis.target_lifetime}d",
-        f"renewals/year for {w.certificates} cert(s): {w.now:g} now, "
-        f"{w.at_target:g} at {analysis.target_lifetime}d "
-        f"({w.manual_at_target:g} for {w.manual_certificates} manual-looking)",
+        f"renewals/year for {w.certificates} cert(s): {w.now:g} now, {w.at_47:g} at 47d; "
+        f"{w.manual_certificates} manual-looking: {w.manual_now:g} now, "
+        f"{w.manual_at_47:g} at 47d",
     ]
     if s.worst:
         lines.append(f"worst: {', '.join(s.worst)}")
@@ -233,7 +233,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
         targets, workers=args.workers, timeout=args.timeout, sni=args.sni, cafile=args.ca_file
     )
     file_results = read_cert_paths(args.cert_files)
-    subjects, unscanned = subjects_from(results, file_results)
+    subjects, unscanned = subjects_from(results, file_results, custom_ca=bool(args.ca_file))
     as_of = args.as_of or datetime.now(timezone.utc)
     analysis = analyze(subjects, as_of, args.target_lifetime, unscanned)
     if args.json:

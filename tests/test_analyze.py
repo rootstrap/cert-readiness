@@ -121,9 +121,18 @@ def test_lifetime_within_target_is_fine() -> None:
 
 
 def test_lifetime_over_target_is_attention() -> None:
-    findings = check_lifetime(Subject("a", cert(days=90)), AS_OF, 47)
+    findings = check_lifetime(Subject("a", manual(90)), AS_OF, 47)
     assert codes(findings) == [("lifetime_too_long", "attention")]
     assert "47-day target" in findings[0].message
+
+
+def test_acme_only_issuers_shorten_lifetimes_themselves() -> None:
+    findings = check_lifetime(Subject("a", cert(days=90)), AS_OF, 47)
+    assert codes(findings) == [("lifetime_too_long", "info")]
+    assert "Let's Encrypt issues via ACME" in findings[0].message
+    # Even when the 90-day certificate renews under the 47-day rule.
+    late = cert(days=90, issued=datetime(2029, 1, 1, tzinfo=timezone.utc))
+    assert codes(check_lifetime(Subject("a", late), AS_OF, 100)) == [("lifetime_too_long", "info")]
 
 
 def test_lifetime_rejected_at_next_renewal_is_blocker() -> None:
@@ -137,15 +146,15 @@ def test_lifetime_rejected_at_next_renewal_is_blocker() -> None:
 def test_lifetime_limit_is_by_renewal_date_and_inclusive() -> None:
     # Renewal (expiry) on 2027-03-14 is still under the 200-day rule.
     renew_before = datetime(2027, 3, 14, 12, tzinfo=timezone.utc)
-    at_limit = cert(days=200, issued=renew_before - timedelta(days=200))
+    at_limit = manual(200, issued=renew_before - timedelta(days=200))
     assert check_lifetime(Subject("a", at_limit), AS_OF, 200) == []
-    over = cert(days=200.01, issued=renew_before - timedelta(days=200))
+    over = manual(200.01, issued=renew_before - timedelta(days=200))
     assert codes(check_lifetime(Subject("a", over), AS_OF, 200)) == [
         ("lifetime_too_long", "blocker")
     ]
     # The same 200-day certificate renewing on 2027-03-15 falls under the 100-day rule.
     renew_after = datetime(2027, 3, 15, tzinfo=timezone.utc)
-    late = cert(days=200, issued=renew_after - timedelta(days=200) + timedelta(seconds=1))
+    late = manual(200, issued=renew_after - timedelta(days=200) + timedelta(seconds=1))
     assert codes(check_lifetime(Subject("a", late), AS_OF, 200)) == [
         ("lifetime_too_long", "blocker")
     ]
@@ -162,7 +171,7 @@ def test_expired_cert_renews_now() -> None:
     "subject",
     [
         Subject("a", manual(825, self_signed=True)),
-        Subject("a", manual(825), host="a", trusted=False),
+        Subject("a", manual(825), host="a", trusted=False, private=True),
     ],
 )
 def test_private_certs_are_not_bound_by_cab_forum(subject: Subject) -> None:
@@ -317,11 +326,15 @@ def test_grades() -> None:
 
 def fleet() -> list[Subject]:
     shared = cert(sans=["*.example.test"], sha256="shared")
+
+    def web(label: str, name: str) -> Subject:
+        return Subject(label, shared, host=name, trusted=True, server=name)
+
     return [
-        Subject("web1:443", shared, host="web1.example.test", trusted=True),
-        Subject("web2:443", shared, host="web2.example.test", trusted=True),
-        Subject("web1:8443", shared, host="web1.example.test", trusted=True),
-        Subject("api:443", cert(cn="api.example.test"), host="api.example.test", trusted=True),
+        web("web1:443", "web1.example.test"),
+        web("web2:443", "web2.example.test"),
+        web("web1:8443", "web1.example.test"),
+        Subject("api:443", manual(90, cn="api.example.test"), "api.example.test", True),
         Subject(
             "iis:443",
             manual(365, cn="iis.corp.test", issued=AS_OF - timedelta(days=200)),
@@ -333,6 +346,7 @@ def fleet() -> list[Subject]:
             manual(3650, cn="ilo", self_signed=True, key_type="RSA", key_size=1024),
             host="10.0.0.5",
             trusted=False,
+            private=True,
         ),
     ]
 
@@ -341,21 +355,17 @@ def test_analyze_fleet() -> None:
     result = analyze(fleet(), AS_OF, 47, unscanned=2)
     by_label = {h.subject.label: h for h in result.hosts}
     assert {label: h.grade for label, h in by_label.items()} == {
-        "web1:443": "ATTENTION",
-        "web2:443": "ATTENTION",
-        "web1:8443": "ATTENTION",
+        "web1:443": "READY",
+        "web2:443": "READY",
+        "web1:8443": "READY",
         "api:443": "ATTENTION",
         "iis:443": "BLOCKER",
         "ilo:443": "BLOCKER",
     }
     web1 = codes(by_label["web1:443"].findings)
-    assert web1 == [
-        ("lifetime_too_long", "attention"),
-        ("wildcard", "info"),
-        ("shared_cert", "info"),
-    ]
+    assert web1 == [("lifetime_too_long", "info"), ("wildcard", "info"), ("shared_cert", "info")]
     assert "web1:8443, web2:443" in by_label["web1:443"].findings[-1].message
-    assert ("shared_cert", "info") not in codes(by_label["api:443"].findings)
+    assert codes(by_label["api:443"].findings) == [("lifetime_too_long", "attention")]
     iis = codes(by_label["iis:443"].findings)
     assert iis == [("lifetime_too_long", "blocker"), ("manual_renewal", "attention")]
     assert "fleet median" in by_label["iis:443"].findings[1].message
@@ -370,16 +380,31 @@ def test_analyze_fleet() -> None:
 
     s = result.summary
     assert s.total == 6 and s.unscanned == 2
-    assert s.grades == {"READY": 0, "ATTENTION": 4, "BLOCKER": 2}
-    assert s.percent_ready == 0
-    assert s.worst[:2] == ["ilo:443", "iis:443"]  # more blockers first
+    assert s.grades == {"READY": 3, "ATTENTION": 1, "BLOCKER": 2}
+    assert s.percent_ready == 50
+    assert s.worst == ["ilo:443", "iis:443", "api:443"]  # more blockers/attention first
     assert s.findings["shared_cert"] == 3 and s.findings["manual_renewal"] == 2
     w = s.workload
     assert w.certificates == 4  # the shared cert is counted once
     assert w.now == pytest.approx(365.25 / 90 * 2 + 365.25 / 365 + 365.25 / 3650, abs=0.1)
-    assert w.at_target == pytest.approx(4 * 365.25 / 47, abs=0.1)
+    assert w.at_47 == w.at_target == pytest.approx(4 * 365.25 / 47, abs=0.1)
     assert w.manual_certificates == 2
-    assert w.manual_at_target == pytest.approx(2 * 365.25 / 47, abs=0.1)
+    assert w.manual_now == pytest.approx(365.25 / 365 + 365.25 / 3650, abs=0.1)
+    assert w.manual_at_47 == pytest.approx(2 * 365.25 / 47, abs=0.1)
+    assert analyze(fleet(), AS_OF, 200).summary.workload.at_target == pytest.approx(
+        365.25 / 90 * 2 + 2 * 365.25 / 200, abs=0.1
+    )
+
+
+def test_shared_cert_is_by_server_not_sni() -> None:
+    # A global --sni makes every endpoint send the same name; the servers still differ.
+    same = cert(sha256="same")
+    subjects = [
+        Subject(f"10.0.0.{i}:443", same, "www.example.test", True, server=f"10.0.0.{i}")
+        for i in (1, 2)
+    ]
+    hosts = analyze(subjects, AS_OF).hosts
+    assert [codes(h.findings)[-1] for h in hosts] == [("shared_cert", "info")] * 2
 
 
 def test_analyze_ready_and_target() -> None:
@@ -387,10 +412,13 @@ def test_analyze_ready_and_target() -> None:
     result = analyze(subjects, AS_OF, 47)
     assert result.hosts[0].grade == "READY" and result.summary.percent_ready == 100
     assert result.summary.worst == []
-    # A 90-day ACME cert is fine for a 100-day target, not for 47.
-    subjects = [Subject("a", cert(days=90), host="www.example.test", trusted=True)]
+    # A 90-day manual cert is fine for a 100-day target, not for 47.
+    subjects = [Subject("a", manual(90), host="www.example.test", trusted=True)]
     assert analyze(subjects, AS_OF, 100).hosts[0].grade == "READY"
     assert analyze(subjects, AS_OF, 47).hosts[0].grade == "ATTENTION"
+    # The same lifetime from an ACME-only CA is ready for any target.
+    subjects = [Subject("a", cert(days=90), host="www.example.test", trusted=True)]
+    assert analyze(subjects, AS_OF, 47).hosts[0].grade == "READY"
 
 
 def test_analyze_as_of_changes_the_outcome() -> None:
@@ -426,13 +454,18 @@ def test_to_dict_is_json_friendly() -> None:
     assert data["next_reduction"] == {"date": "2027-03-15", "max_days": 100}
     assert data["summary"]["grades"]["BLOCKER"] == 2
     assert data["hosts"][0]["findings"][0]["code"] == "wildcard"
+    assert data["hosts"][0]["renewals_per_year"] == {"now": 4.1, "at_47": 7.8}
 
 
 def test_subjects_from_results() -> None:
     leaf, root = cert(), cert(cn="Root", is_ca=True, self_signed=True)
+    expired = dataclasses.replace(leaf, days_until_expiry=-1)
     results = [
-        TargetResult(Target("web", 443), "ok", sni="www.example.test", chain=[leaf], trusted=True),
+        TargetResult(Target("Web", 443), "ok", sni="www.example.test", chain=[leaf], trusted=True),
         TargetResult(Target("10.0.0.1", 443, "ilo"), "ok", chain=[leaf], trusted=False),
+        TargetResult(Target("old", 443), "ok", chain=[expired], trusted=False),
+        # Appliances often serve a self-signed CA:TRUE certificate: it is still graded.
+        TargetResult(Target("bmc", 443), "ok", chain=[root], trusted=False),
         TargetResult(Target("down", 443), "timeout"),
     ]
     files = [
@@ -442,8 +475,19 @@ def test_subjects_from_results() -> None:
     ]
     subjects, unscanned = subjects_from(results, files)
     assert unscanned == 2
-    assert [(s.label, s.host, s.trusted) for s in subjects] == [
-        ("web:443", "www.example.test", True),
-        ("ilo=10.0.0.1:443", "10.0.0.1", False),
-        ("leaf.pem", None, None),
+    assert [(s.label, s.host, s.server, s.trusted, s.private) for s in subjects] == [
+        ("Web:443", "www.example.test", "web", True, False),
+        ("ilo=10.0.0.1:443", "10.0.0.1", "10.0.0.1", False, True),
+        ("old:443", "old", "old", False, False),  # untrusted because expired: unknown
+        ("bmc:443", "bmc", "bmc", False, True),
+        ("leaf.pem", None, None, None, False),
     ]
+
+
+def test_subjects_from_with_custom_ca_file() -> None:
+    results = [
+        TargetResult(Target("internal", 443), "ok", chain=[cert()], trusted=True),
+        TargetResult(Target("public", 443), "ok", chain=[cert()], trusted=False),
+    ]
+    subjects, _ = subjects_from(results, custom_ca=True)
+    assert [s.private for s in subjects] == [True, False]

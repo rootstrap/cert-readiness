@@ -1,8 +1,8 @@
 """Readiness analysis: grade certificates against the shrinking CA/B Forum lifetime limits.
 
 Everything here is a pure function of the parsed certificates, an ``as_of`` instant and a
-target lifetime: no clock reads, no I/O. Only leaf certificates are graded; CA certificates
-(roots and intermediates found in certificate files) are skipped.
+target lifetime: no clock reads, no I/O. The leaf each TLS endpoint serves is always graded;
+certificate files whose first certificate is a CA (roots, intermediates) are skipped.
 """
 
 from __future__ import annotations
@@ -27,11 +27,12 @@ SCHEDULE: tuple[tuple[date, int], ...] = (
     (date(2029, 3, 15), 47),
 )
 LEGACY_MAX_DAYS = 398
+FINAL_MAX_DAYS = 47
 TARGET_LIFETIMES = (47, 100, 200)
-DEFAULT_TARGET_LIFETIME = 47
+DEFAULT_TARGET_LIFETIME = FINAL_MAX_DAYS
 
 #: Lifetimes above this are not what ACME CAs issue (they issue 90 days or less).
-LONG_LIFETIME_DAYS = 100
+LONG_LIFETIME_DAYS = 90
 #: The peer comparison of the manual-renewal heuristic needs at least this many certificates.
 MIN_PEERS = 4
 WORST_OFFENDERS = 5
@@ -104,6 +105,10 @@ class Subject:
     host: str | None = None
     #: True/False when the chain was checked against a trust store; None when unknown.
     trusted: bool | None = None
+    #: The server (target host) it was served by, to spot one certificate on several hosts.
+    server: str | None = None
+    #: Issued by a private CA, so not bound by the CA/B Forum limits (see ``subjects_from``).
+    private: bool = False
 
 
 @dataclass
@@ -127,6 +132,10 @@ class HostReport:
             "not_after": cert.not_after.isoformat(),
             "lifetime_days": cert.lifetime_days,
             "sha256": cert.sha256,
+            "renewals_per_year": {
+                "now": round(renewals_per_year(cert.lifetime_days), 1),
+                "at_47": round(renewals_per_year(cert.lifetime_days, FINAL_MAX_DAYS), 1),
+            },
             "findings": [f.to_dict() for f in self.findings],
         }
 
@@ -135,16 +144,19 @@ class HostReport:
 class Workload:
     """Estimated renewals per year, counting each distinct certificate once.
 
-    ``now`` assumes each certificate is renewed once per its current lifetime; ``at_target``
-    assumes lifetimes capped at the target. Both are lower bounds: automated clients renew
-    before expiry.
+    ``now`` assumes each certificate is renewed once per its current lifetime; ``at_47`` and
+    ``at_target`` assume lifetimes capped at 47 days and at the target. All are lower bounds:
+    automated clients renew before expiry. ``manual_*`` covers certificates whose renewal
+    looks manual: the work someone does by hand.
     """
 
     certificates: int
     now: float
+    at_47: float
     at_target: float
     manual_certificates: int
-    manual_at_target: float
+    manual_now: float
+    manual_at_47: float
 
 
 @dataclass(frozen=True)
@@ -196,7 +208,13 @@ class Analysis:
 
 
 def _is_private(subject: Subject) -> bool:
-    return subject.cert.self_signed or subject.trusted is False
+    return subject.private or subject.cert.self_signed
+
+
+def renewals_per_year(lifetime_days: float, cap: float | None = None) -> float:
+    """Renewals per year for a certificate renewed once per lifetime (capped at ``cap``)."""
+    days = max(min(lifetime_days, cap or lifetime_days), 1.0)
+    return DAYS_PER_YEAR / days
 
 
 def _days(delta: timedelta) -> float:
@@ -208,12 +226,19 @@ def check_lifetime(subject: Subject, as_of: datetime, target: int) -> list[Findi
 
     The next renewal is assumed to happen at expiry (or now, if already expired). Private
     and self-signed certificates are not bound by the CA/B Forum rules, so for them
-    exceeding the limit is only ATTENTION.
+    exceeding the limit is only ATTENTION. ACME-only CAs shorten lifetimes themselves, so
+    for their certificates this is only INFO.
     """
     cert = subject.cert
     lifetime = cert.lifetime_days
     renewal = max(cert.not_after, as_of).date()
     limit = max_validity(renewal)
+    if cert.acme_hint == "issuer" and lifetime > min(limit, target):
+        msg = (
+            f"lifetime {lifetime:g}d is over the {min(limit, target)}-day mark, but "
+            f"{cert.acme_ca} issues via ACME and shortens lifetimes itself"
+        )
+        return [Finding(LIFETIME_TOO_LONG, "info", msg)]
     if lifetime > limit:
         reissue = f"a like-for-like reissue on {renewal} would exceed the {limit}-day maximum"
         if _is_private(subject):
@@ -342,20 +367,45 @@ def check_manual_renewal(
 # --- fleet analysis ----------------------------------------------------------------
 
 
+def _private(result: TargetResult, custom_ca: bool) -> bool:
+    """Best guess whether the served leaf comes from a private CA.
+
+    With the system trust store, an untrusted chain (and a leaf that had not expired when
+    scanned) means a private CA, or a public one with a missing intermediate. With a custom
+    ``--ca-file``, a chain trusted by that file is private and an untrusted one is unknown.
+    """
+    leaf = result.leaf
+    if leaf is None:
+        return False
+    if custom_ca:
+        return result.trusted is True
+    return result.trusted is False and leaf.days_until_expiry >= 0
+
+
 def subjects_from(
-    results: Iterable[TargetResult] = (), files: Iterable[FileResult] = ()
+    results: Iterable[TargetResult] = (),
+    files: Iterable[FileResult] = (),
+    custom_ca: bool = False,
 ) -> tuple[list[Subject], int]:
     """Turn collector and file results into subjects; also return how many had no cert.
 
-    CA certificates (a root or intermediate file) are skipped, not counted.
+    ``custom_ca`` tells whether trust was checked against a custom CA file. Certificate
+    files whose first certificate is a CA (a root or intermediate) are skipped, not counted.
     """
     subjects, unscanned = [], 0
     for result in results:
         if result.leaf is None:
             unscanned += 1
-        elif not result.leaf.is_ca:
-            host = result.sni or result.target.host
-            subjects.append(Subject(str(result.target), result.leaf, host, result.trusted))
+            continue
+        subject = Subject(
+            label=str(result.target),
+            cert=result.leaf,
+            host=result.sni or result.target.host,
+            trusted=result.trusted,
+            server=result.target.host.lower(),
+            private=_private(result, custom_ca),
+        )
+        subjects.append(subject)
     for file in files:
         if file.leaf is None:
             unscanned += 1
@@ -368,11 +418,11 @@ def _shared(subjects: Sequence[Subject]) -> dict[int, Finding]:
     """Findings for endpoints whose certificate is also served by a different host."""
     by_cert: dict[str, list[int]] = defaultdict(list)
     for index, subject in enumerate(subjects):
-        if subject.host is not None:
+        if subject.server is not None:
             by_cert[subject.cert.sha256].append(index)
     findings = {}
     for indexes in by_cert.values():
-        hosts = {(subjects[i].host or "").lower() for i in indexes}
+        hosts = {subjects[i].server for i in indexes}
         if len(hosts) < 2:
             continue
         for i in indexes:
@@ -388,20 +438,23 @@ def _workload(hosts: Sequence[HostReport], target: int) -> Workload:
         manual = any(f.code == MANUAL_RENEWAL for f in host.findings)
         cert = host.subject.cert
         certs[cert.sha256] = (cert, manual or certs.get(cert.sha256, (cert, False))[1])
-    now = at_target = manual_at_target = 0.0
-    for cert, manual in certs.values():
-        lifetime = max(cert.lifetime_days, 1.0)
-        now += DAYS_PER_YEAR / lifetime
-        capped = DAYS_PER_YEAR / min(lifetime, target)
-        at_target += capped
-        if manual:
-            manual_at_target += capped
+
+    def total(cap: float | None, manual_only: bool = False) -> float:
+        rates = [
+            renewals_per_year(cert.lifetime_days, cap)
+            for cert, manual in certs.values()
+            if manual or not manual_only
+        ]
+        return round(sum(rates), 1)
+
     return Workload(
         certificates=len(certs),
-        now=round(now, 1),
-        at_target=round(at_target, 1),
+        now=total(None),
+        at_47=total(FINAL_MAX_DAYS),
+        at_target=total(target),
         manual_certificates=sum(manual for _, manual in certs.values()),
-        manual_at_target=round(manual_at_target, 1),
+        manual_now=total(None, manual_only=True),
+        manual_at_47=total(FINAL_MAX_DAYS, manual_only=True),
     )
 
 
