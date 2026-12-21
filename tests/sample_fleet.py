@@ -120,7 +120,8 @@ def render_samples() -> dict[str, str]:
 def main() -> None:
     DOCS.mkdir(exist_ok=True)
     for name, text in render_samples().items():
-        (DOCS / name).write_text(text, encoding="utf-8", newline="\n")
+        with open(DOCS / name, "w", encoding="utf-8", newline="\n") as handle:  # LF everywhere
+            handle.write(text)
         print(f"wrote docs/{name}")
 
 
