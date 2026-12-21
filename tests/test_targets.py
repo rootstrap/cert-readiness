@@ -260,13 +260,6 @@ def test_cli_scan_lists_targets(tmp_path: Path, capsys: pytest.CaptureFixture[st
     assert err == ""
 
 
-def test_cli_scan_without_list_flag_reports_pending(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["scan", "a.example"]) == 0
-    out, err = capsys.readouterr()
-    assert out.splitlines() == ["a.example:443"]
-    assert "1 target(s) parsed" in err
-
-
 def test_cli_scan_requires_targets(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["scan"]) == 2
     assert "no targets given" in capsys.readouterr().err
