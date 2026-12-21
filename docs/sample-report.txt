@@ -1,0 +1,48 @@
+TARGET                           STATUS       GRADE      EXPIRES     LEFT   LIFETIME  KEY      TLS      TRUST      NAME                     ISSUER
+www.example.com:443              ok           READY      2027-03-10  79d    90d       EC256    TLSv1.3  trusted    www.example.com          R11 (ACME: Let's Encrypt)
+shop.example.com:443             ok           BLOCKER    2027-03-27  96d    397d      EC256    TLSv1.3  trusted    *.example.com            DigiCert Global G2 TLS RSA SHA256 2020 CA1
+api.example.com:443              ok           BLOCKER    2027-03-27  96d    397d      EC256    TLSv1.3  trusted    *.example.com            DigiCert Global G2 TLS RSA SHA256 2020 CA1
+mail.example.com:993             ok           BLOCKER    2026-12-25  4d     365d      RSA2048  TLSv1.3  trusted    mail.example.com         Sectigo RSA Domain Validation Secure Server CA (ACME: Sectigo?)
+iis01=intranet.corp.example:443  ok           ATTENTION  2028-12-09  719d   730d      EC256    TLSv1.3  untrusted  intranet.corp.example    Corp Issuing CA
+ilo-db01=10.0.20.15:443          ok           BLOCKER    2031-06-27  1649d  3650d     RSA1024  TLSv1.3  untrusted  ILO-DB01                 ILO-DB01
+ilo-db02=10.0.20.16:443          timeout      -          -           -      -         -        -        -          -                        timed out after 5s
+exported-certs/legacy-app.cer    ok           BLOCKER    2029-03-14  814d   825d      EC256    -        -          legacy-app.corp.example  Corp Issuing CA
+exported-certs/rdp01.pfx         unsupported  -          -           -      -         -        -        -          -                        PKCS#12/PFX files are not read
+
+findings:
+  www.example.com:443  READY
+    info      lifetime_too_long: lifetime 90d is over the 47-day mark, but Let's Encrypt issues via ACME and shortens lifetimes itself
+  shop.example.com:443  BLOCKER
+    blocker   lifetime_too_long: lifetime 397d: a like-for-like reissue on 2027-03-27 would exceed the 100-day maximum and be rejected
+    attention manual_renewal: renewal looks manual: 397-day lifetime from non-ACME issuer DigiCert Inc
+    info      wildcard: wildcard *.example.com: every host using it must be updated at renewal
+    info      shared_cert: same certificate also served by api.example.com:443
+  api.example.com:443  BLOCKER
+    blocker   lifetime_too_long: lifetime 397d: a like-for-like reissue on 2027-03-27 would exceed the 100-day maximum and be rejected
+    attention manual_renewal: renewal looks manual: 397-day lifetime from non-ACME issuer DigiCert Inc
+    info      wildcard: wildcard *.example.com: every host using it must be updated at renewal
+    info      shared_cert: same certificate also served by shop.example.com:443
+  mail.example.com:993  BLOCKER
+    blocker   expiring_soon: expires on 2026-12-25, in 5.0 days
+    blocker   lifetime_too_long: lifetime 365d: a like-for-like reissue on 2026-12-25 would exceed the 200-day maximum and be rejected
+    attention manual_renewal: renewal looks manual: Sectigo Limited offers ACME, but not with a 365-day lifetime
+  iis01=intranet.corp.example:443  ATTENTION
+    attention lifetime_too_long: lifetime 730d: a like-for-like reissue on 2028-12-09 would exceed the 100-day maximum for public CAs (not enforced here)
+    attention untrusted_ca: chain not trusted by the trust store: private CA or missing intermediate
+    attention manual_renewal: renewal looks manual: 730-day lifetime from non-ACME issuer Corp Issuing CA
+  ilo-db01=10.0.20.15:443  BLOCKER
+    blocker   weak_key: weak key: RSA1024
+    blocker   weak_signature: weak signature algorithm: sha1WithRSAEncryption
+    attention lifetime_too_long: lifetime 3650d: a like-for-like reissue on 2031-06-27 would exceed the 47-day maximum for public CAs (not enforced here)
+    attention self_signed: self-signed: clients must trust it manually
+    attention name_mismatch: not valid for 10.0.20.15 (names: ILO-DB01)
+    attention manual_renewal: renewal looks manual: 3650-day lifetime from non-ACME issuer ILO-DB01; in place 2000 days vs. a fleet median of 300
+  exported-certs/legacy-app.cer  BLOCKER
+    blocker   lifetime_too_long: lifetime 825d: a like-for-like reissue on 2029-03-14 would exceed the 100-day maximum and be rejected
+    attention manual_renewal: renewal looks manual: 825-day lifetime from non-ACME issuer Corp Issuing CA
+
+summary: 7 graded (1 READY, 1 ATTENTION, 5 BLOCKER), 14.3% ready, 2 without a cert
+policy as of 2026-12-21: max validity 200d, 100d from 2027-03-15; target 47d
+renewals/year for 6 cert(s): 7 now, 46.6 at 47d; 5 manual-looking: 3 now, 38.9 at 47d
+worst: ilo-db01=10.0.20.15:443, mail.example.com:993, api.example.com:443, shop.example.com:443, exported-certs/legacy-app.cer
+run 'certready explain CODE' for remediation guidance
