@@ -22,6 +22,27 @@ Per-target status is one of `ok`, `timeout`, `refused`, `unreachable` (DNS or ne
 error), `handshake_error` or `no_tls`. `--cert-file` reads PEM/DER files and directories;
 PKCS#12/PFX files are reported but not opened.
 
+### Readiness analysis
+
+Every leaf certificate is graded **READY**, **ATTENTION** or **BLOCKER** against the CA/B
+Forum schedule (398 days, then 200 days from 2026-03-15, 100 days from 2027-03-15 and 47
+days from 2029-03-15) and a `--target-lifetime` of 47 (default), 100 or 200 days.
+`--as-of YYYY-MM-DD` grades as if it were that date.
+
+| Finding | Severity |
+| --- | --- |
+| `lifetime_too_long` | blocker if a like-for-like reissue at expiry would exceed the limit then in force; attention if only longer than the target, or for private/self-signed certs; info for ACME-length (≤ 90-day) certs from ACME-only CAs, which shorten lifetimes themselves |
+| `expired` / `expiring_soon` | blocker when expired or under 7 days left; attention under 14; info under 30 |
+| `weak_key` / `weak_signature` | blocker: RSA < 2048, DSA, EC < 256, SHA-1/MD5 signatures |
+| `self_signed` / `untrusted_ca` | attention: not trusted by the system store (or `--ca-file`) |
+| `name_mismatch` | attention: the host or SNI is not in the certificate's names |
+| `manual_renewal` | attention: lifetime over 90 days, which no ACME CA issues (even from an ACME-only CA); certificates in place over twice the fleet median age are noted in the message, but age alone does not raise the finding |
+| `wildcard`, `shared_cert` | info: one certificate deployed on several hosts |
+
+The summary shows grade counts, % ready, the worst offenders and a renewal workload
+estimate: renewals per year for each distinct certificate at its current lifetime and at
+47 days, overall and for the manual-looking ones. `--json` adds all of this under `analysis`.
+
 ## Development
 
 ```sh

@@ -186,9 +186,12 @@ def test_cli_scan_json_with_cert_files(
 def test_cli_cert_file_only(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     pki = make_pki(tmp_path)
     assert main(["scan", "--cert-file", str(tmp_path)]) == 0
-    lines = capsys.readouterr().out.splitlines()
+    out = capsys.readouterr().out
+    lines = [line for line in out.splitlines() if line.startswith(str(tmp_path))]
     assert len(lines) == 2  # chain + root; the key PEM in the directory is skipped
     assert any(line.startswith(f"{pki.chain_file}  ok  2 cert(s)  localhost ") for line in lines)
+    # The leaf is graded; the root CA file is listed but not graded.
+    assert f"{pki.chain_file}  ok" in out and "summary: 1 graded" in out
 
 
 def test_cli_bad_ca_file(pki: PKI, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -208,6 +211,45 @@ def test_cli_requires_cryptography(
 
 @pytest.mark.parametrize("argv", [["-w", "0"], ["-t", "-1"], ["-t", "soon"]])
 def test_cli_rejects_bad_numbers(argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["scan", "127.0.0.1", *argv])
+    assert exc.value.code == 2
+
+
+def test_cli_scan_grades_and_target_lifetime(pki: PKI, capsys: pytest.CaptureFixture[str]) -> None:
+    with Server(context=server_context(pki)) as server:
+        argv = ["scan", f"127.0.0.1:{server.port}", "--sni", "localhost"]
+        argv += ["--ca-file", str(pki.root_file), "-t", str(TIMEOUT)]
+        assert main([*argv, "--target-lifetime", "100", "--json"]) == 0
+        ready = json.loads(capsys.readouterr().out)["analysis"]
+        assert main([*argv, "--target-lifetime", "47"]) == 0
+        out = capsys.readouterr().out
+    # Grades depend on the date (the cert is generated now); fixed-date grading is covered
+    # in test_analyze.py, so only check the wiring here.
+    assert ready["target_lifetime"] == 100
+    assert ready["hosts"][0]["label"] == f"127.0.0.1:{server.port}"
+    assert ready["hosts"][0]["host"] == "localhost"
+    lines = out.splitlines()
+    assert lines[0].endswith("  ATTENTION")
+    assert lines[1].startswith("    attention lifetime_too_long: lifetime 90d")
+    assert "summary: 1 graded (0 READY, 1 ATTENTION, 0 BLOCKER), 0% ready" in out
+    assert "target 47d" in out
+
+
+def test_cli_as_of(pki: PKI, capsys: pytest.CaptureFixture[str]) -> None:
+    argv = ["scan", "--cert-file", str(pki.chain_file), "--as-of", "2099-01-01", "--json"]
+    assert main(argv) == 0
+    analysis = json.loads(capsys.readouterr().out)["analysis"]
+    assert analysis["as_of"] == "2099-01-01T00:00:00+00:00"
+    assert analysis["max_validity_now"] == 47 and analysis["next_reduction"] is None
+    assert analysis["hosts"][0]["grade"] == "BLOCKER"
+    assert analysis["hosts"][0]["findings"][0]["code"] == "expired"
+
+
+@pytest.mark.parametrize("argv", [["--as-of", "tomorrow"], ["--target-lifetime", "90"]])
+def test_cli_rejects_bad_analysis_options(
+    argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
     with pytest.raises(SystemExit) as exc:
         main(["scan", "127.0.0.1", *argv])
     assert exc.value.code == 2
