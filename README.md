@@ -53,11 +53,12 @@ certready scan -f fleet.txt --json                           # same as --format 
 ```
 
 - **table**: one aligned row per target and certificate file, the findings per host, then
-  the fleet summary.
+  the fleet summary. Control characters from certificate fields are shown as escapes
+  (`\x1b`, `\n`) so a hostile certificate cannot rewrite terminal output.
 - **json**: `targets`, `files` and `analysis` (plus `baseline` when comparing).
 - **csv**: one row per target or file; findings as `code:severity` joined by `;`. Cells
-  starting with `=`, `+`, `-` or `@` get a leading `'` so spreadsheets do not run them as
-  formulas.
+  starting with `=`, `+`, `-` or `@` (after any spaces) get a leading `'` so spreadsheets
+  do not run them as formulas; control characters are escaped as in the table.
 - **html**: a single file with inline CSS and a small inline script for sorting (click a
   column header). It has the fleet summary and the full table, and loads nothing external.
 
@@ -82,7 +83,8 @@ listed separately; their findings are not reported as fixed.
 `--fail-on blocker|attention` sets the exit code for CI and scheduled jobs. Without a
 baseline, any finding at least that severe fails. With `--baseline`, only new or worsened
 findings that severe count, so a scheduled run alerts on changes rather than on known
-debt. The report is always written first.
+debt. Unreachable targets have no findings, so they never trigger `--fail-on`; with a
+baseline they are listed under "not graded this time". The report is always written first.
 
 | Exit code | Meaning |
 | --- | --- |

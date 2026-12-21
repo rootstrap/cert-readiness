@@ -24,6 +24,7 @@ from certready.report import (
     render_html,
     render_json,
     render_table,
+    safe_text,
     should_fail,
 )
 from certready.targets import Target
@@ -141,6 +142,58 @@ def test_csv_neutralises_formulas() -> None:
     assert row["subject_cn"] == "'=HYPERLINK(1)"
     assert row["sans"] == "'-x"
     assert row["issuer"] == "'@SUM(A1)"
+
+
+#: Erases the current line and prints a fake READY row, then splits the row in two.
+FORGE = "evil\x1b]0;PWNED\x07\x1b[2K\rfake.example  ok  READY\nx\u202e"
+FORGE_SHOWN = "evil\\x1b]0;PWNED\\x07\\x1b[2K\\rfake.example  ok  READY\\nx\\u202e"
+
+
+def forged_scan() -> Scan:
+    hostile = manual(cn=FORGE, sans=[FORGE], issuer_cn=FORGE)
+    results = [TargetResult(Target("a.test", 443), "ok", chain=[hostile], trusted=True)]
+    analysis = analyze([Subject("a.test:443", hostile, host="a.test", trusted=True)], AS_OF)
+    return Scan(results, [], analysis)
+
+
+def test_safe_text() -> None:
+    assert safe_text("plain text, naïve ünïcode") == "plain text, naïve ünïcode"
+    assert safe_text(FORGE) == FORGE_SHOWN
+    assert safe_text("\x7f\x9b\t") == "\\x7f\\x9b\\t"
+
+
+def test_table_escapes_control_characters_from_certificates() -> None:
+    scan = forged_scan()
+    text = render_table(scan)
+    lines = text.splitlines()
+    assert all(line.isprintable() for line in lines)  # no ESC, BEL, CR, bidi overrides
+    # Same number of lines as a harmless name: nothing split a row in two.
+    assert len(lines) == len(render_table(fleet_of_one()).splitlines())
+    # The real row and grade survive, and the name and issuer are shown escaped.
+    assert lines[1].split()[:3] == ["a.test:443", "ok", "BLOCKER"]
+    assert lines[1].count(FORGE_SHOWN) == 2
+    # Findings quote certificate fields too: name_mismatch lists the SANs.
+    mismatch = next(line for line in lines if "name_mismatch:" in line)
+    assert mismatch.endswith(f"(names: {FORGE_SHOWN})")
+
+
+def fleet_of_one() -> Scan:
+    """The same host with a harmless name, to compare line counts."""
+    plain = manual(cn="x", sans=["x"], issuer_cn="x")
+    results = [TargetResult(Target("a.test", 443), "ok", chain=[plain], trusted=True)]
+    analysis = analyze([Subject("a.test:443", plain, host="a.test", trusted=True)], AS_OF)
+    return Scan(results, [], analysis)
+
+
+def test_csv_escapes_control_characters_and_spaced_formulas() -> None:
+    row = next(csv.DictReader(io.StringIO(render_csv(forged_scan()))))
+    assert row["subject_cn"] == FORGE_SHOWN and row["issuer"] == FORGE_SHOWN
+    spaced = manual(cn="  =HYPERLINK(1)", sans=["\t=1+1"])
+    results = [TargetResult(Target("a.test", 443), "ok", chain=[spaced])]
+    analysis = analyze([Subject("a.test:443", spaced, host="a.test")], AS_OF)
+    row = next(csv.DictReader(io.StringIO(render_csv(Scan(results, [], analysis)))))
+    assert row["subject_cn"] == "'  =HYPERLINK(1)"
+    assert row["sans"] == "\\t=1+1"  # escaped, so it no longer starts a formula
 
 
 # --- HTML --------------------------------------------------------------------------

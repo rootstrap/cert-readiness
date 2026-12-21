@@ -139,10 +139,11 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument(
         "--format",
         choices=FORMATS,
-        default="table",
         help="report format (default table); html is one self-contained page",
     )
-    scan.add_argument("--json", action="store_true", help="same as --format json")
+    scan.add_argument(
+        "--json", action="store_true", help="same as --format json (not with another --format)"
+    )
     scan.add_argument("-o", "--output", metavar="FILE", help="write the report to FILE")
     scan.add_argument(
         "--baseline",
@@ -158,7 +159,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--fail-on",
         choices=FAIL_ON,
         help=f"exit {EXIT_FAIL_ON} if any finding is at least this severe (with --baseline: "
-        "only new or worsened findings)",
+        "only new or worsened findings); unreachable targets have no findings and never "
+        "trigger it",
     )
 
     explain_parser = sub.add_parser(
@@ -240,7 +242,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
     analysis = analyze(subjects, as_of, args.target_lifetime, unscanned)
     changes = diff(baseline, analysis) if baseline is not None else None
     scan = Scan(results, file_results, analysis, changes)
-    fmt = "json" if args.json else args.format
+    fmt = "json" if args.json else args.format or "table"
     text = render(scan, fmt)
     if args.output:
         _write(args.output, text)
@@ -262,6 +264,8 @@ def cmd_explain(args: argparse.Namespace) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "scan" and args.json and args.format not in (None, "json"):
+        parser.error(f"--json conflicts with --format {args.format}")
     if args.command is None:
         parser.print_help()
         return 0

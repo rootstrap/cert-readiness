@@ -200,6 +200,19 @@ class Row:
         return self.report.grade if self.report else ""
 
 
+def safe_text(text: str) -> str:
+    """Replace control and format characters with visible escapes (``\\x1b``, ``\\n``).
+
+    Certificate fields are chosen by whoever runs the endpoint; this keeps them from
+    moving the cursor, rewriting lines or splitting one row into several in a terminal.
+    """
+    if text.isprintable():
+        return text
+    return "".join(
+        c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in text
+    )
+
+
 def _trust(trusted: bool | None) -> str:
     return {True: "trusted", False: "untrusted", None: "trust-unknown"}[trusted]
 
@@ -273,6 +286,7 @@ def _table_cells(row: Row, analysis: Analysis) -> list[str]:
 
 
 def format_table(header: tuple[str, ...], body: list[list[str]]) -> list[str]:
+    body = [[safe_text(cell) for cell in cells] for cells in body]
     widths = [max(len(cell) for cell in column) for column in zip(header, *body)]
     lines = []
     for cells in [list(header), *body]:
@@ -336,7 +350,8 @@ def render_table(scan: Scan) -> str:
         lines += diff_lines(scan.diff)
     if flagged:
         lines.append("run 'certready explain CODE' for remediation guidance")
-    return "\n".join(lines) + "\n"
+    # Every line goes through safe_text: findings and summaries quote certificate fields.
+    return "\n".join(safe_text(line) for line in lines) + "\n"
 
 
 # --- JSON ----------------------------------------------------------------------------
@@ -383,8 +398,15 @@ CSV_COLUMNS = (
 
 
 def _csv_safe(value: Any) -> Any:
-    """Keep spreadsheet apps from evaluating text taken from certificates as formulas."""
-    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+    """Escape control characters and keep spreadsheet apps from evaluating formulas.
+
+    Text taken from certificates could otherwise start a formula, also after leading
+    spaces, which some spreadsheet apps ignore.
+    """
+    if not isinstance(value, str):
+        return value
+    value = safe_text(value)
+    if value.lstrip()[:1] in ("=", "+", "-", "@"):
         return "'" + value
     return value
 

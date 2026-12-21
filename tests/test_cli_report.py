@@ -149,6 +149,26 @@ def test_fail_on(certs: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     assert rc == 1
 
 
+def test_table_escapes_hostile_certificate_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    forged = make_cert("evil\x1b[2K\rfake.test  ok  READY\nx", days=365, not_before=START)
+    (tmp_path / "evil.pem").write_bytes(forged.pem)
+    rc, out = scan(capsys, "--cert-file", str(tmp_path / "evil.pem"), "--as-of", "2026-12-21")
+    assert rc == 0
+    assert all(line.isprintable() for line in out.splitlines())
+    row = out.splitlines()[1]
+    assert row.split()[1:3] == ["ok", "ATTENTION"]  # the real grade, not the forged one
+    assert "evil\\x1b[2K\\rfake.test  ok  READY\\nx" in row
+
+
+def test_json_conflicts_with_other_format(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["scan", "127.0.0.1", "--json", "--format", "csv"])
+    assert exc.value.code == 2
+    assert "--json conflicts with --format csv" in capsys.readouterr().err
+
+
 def test_bad_format_and_fail_on(capsys: pytest.CaptureFixture[str]) -> None:
     for argv in (["--format", "xml"], ["--fail-on", "info"]):
         with pytest.raises(SystemExit) as exc:
