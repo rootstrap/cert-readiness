@@ -10,14 +10,14 @@ from certready.cli import main
 
 
 def test_version() -> None:
-    assert certready.__version__ == "0.0.1"
+    assert certready.__version__ == "0.1.0"
 
 
 def test_cli_version(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc:
         main(["--version"])
     assert exc.value.code == 0
-    assert capsys.readouterr().out.strip() == "certready 0.0.1"
+    assert capsys.readouterr().out.strip() == "certready 0.1.0"
 
 
 def test_cli_no_args_prints_help(capsys: pytest.CaptureFixture[str]) -> None:
@@ -32,7 +32,7 @@ def test_python_dash_m() -> None:
         text=True,
         check=True,
     )
-    assert "certready 0.0.1" in result.stdout
+    assert "certready 0.1.0" in result.stdout
 
 
 def test_cryptography_available_for_tests() -> None:

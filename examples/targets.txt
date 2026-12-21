@@ -1,0 +1,34 @@
+# Example targets file for: certready scan -f examples/targets.txt
+#
+# One target per line. Anything after '#' is a comment; blank lines are ignored.
+# Forms: host, host:port, IP, [IPv6]:port, CIDR network, and name=host:port to label a row.
+# Targets without a port use 443 (plus any ports given with -p, e.g. -p common).
+# Networks larger than a /24 are refused unless you pass --allow-large.
+#
+# Only list systems you own or are authorized to test. certready makes ordinary TLS
+# handshakes and nothing else, but scanning other people's networks is still not OK.
+
+# Public websites
+www.example.com
+shop.example.com
+api.example.com:8443
+
+# Windows / IIS and other internal web servers, labelled
+intranet=intranet.corp.example:443
+sharepoint=sp01.corp.example
+adfs=adfs.corp.example:443
+
+# Directory, mail and remote access
+ldap.corp.example:636           # LDAPS
+mail.corp.example:993           # IMAPS
+smtp.corp.example:465           # SMTPS
+rdgw=rdgw.corp.example:443      # RD Gateway
+vpn.example.com:443
+
+# Appliances: iLO/iDRAC, switches, storage, UPS cards, printers
+ilo-db01=10.0.20.15
+idrac-web01=10.0.20.21:443
+nas01=[fd00:20::10]:5001
+
+# A small management subnet (a /29 is 6 hosts)
+10.0.30.0/29

@@ -4,23 +4,37 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "certready"
-version = "0.0.1"
+version = "0.1.0"
 description = "Free, read-only auditor for long-lived and manually issued TLS certificates ahead of shorter CA/B Forum lifetimes."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.9"
 authors = [{ name = "Rootstrap" }]
+keywords = ["tls", "ssl", "x509", "certificates", "acme", "audit", "sysadmin", "cab-forum"]
 classifiers = [
-    "Programming Language :: Python :: 3",
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: System Administrators",
+    "Intended Audience :: Information Technology",
     "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Security",
+    "Topic :: Security :: Cryptography",
+    "Topic :: System :: Networking :: Monitoring",
     "Topic :: System :: Systems Administration",
+    "Typing :: Typed",
 ]
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest", "ruff", "mypy", "cryptography"]
+dev = ["pytest", "ruff", "mypy", "cryptography", "build", "twine"]
 crypto = ["cryptography"]
 
 [project.scripts]
@@ -28,6 +42,10 @@ certready = "certready.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/rootstrap/cert-readiness"
+Repository = "https://github.com/rootstrap/cert-readiness"
+Issues = "https://github.com/rootstrap/cert-readiness/issues"
+Changelog = "https://github.com/rootstrap/cert-readiness/blob/main/CHANGELOG.md"
+Security = "https://github.com/rootstrap/cert-readiness/blob/main/SECURITY.md"
 
 [tool.setuptools.packages.find]
 where = ["src"]
