@@ -46,18 +46,18 @@ def scan(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str]:
 
 
 def test_formats(certs: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    rc, table = scan(capsys, "--cert-file", str(certs))
+    rc, table = scan(capsys, "--cert-file", str(certs), "--as-of", "2026-12-21")
     assert rc == 0 and table.startswith("TARGET ")
     assert "summary: 2 graded" in table
-    rc, text = scan(capsys, "--cert-file", str(certs), "--format", "json")
+    rc, text = scan(capsys, "--cert-file", str(certs), "--as-of", "2026-12-21", "--format", "json")
     assert rc == 0 and json.loads(text)["analysis"]["summary"]["total"] == 2
-    _, alias = scan(capsys, "--cert-file", str(certs), "--json")
+    _, alias = scan(capsys, "--cert-file", str(certs), "--as-of", "2026-12-21", "--json")
     assert json.loads(alias).keys() == json.loads(text).keys()
-    rc, text = scan(capsys, "--cert-file", str(certs), "--format", "csv")
+    rc, text = scan(capsys, "--cert-file", str(certs), "--as-of", "2026-12-21", "--format", "csv")
     rows = list(csv.DictReader(io.StringIO(text)))
     assert rc == 0 and len(rows) == 3  # app, appliance, root (not graded)
     assert [r["grade"] for r in rows] == ["ATTENTION", "ATTENTION", ""]
-    rc, page = scan(capsys, "--cert-file", str(certs), "--format", "html")
+    rc, page = scan(capsys, "--cert-file", str(certs), "--as-of", "2026-12-21", "--format", "html")
     assert rc == 0 and page.startswith("<!DOCTYPE html>") and "ilo.corp.test" in page
 
 

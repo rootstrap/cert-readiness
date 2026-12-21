@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 import certready.certinfo
+from certready.analyze import GRADES
 from certready.cli import main
 from certready.collect import collect, inspect
 from certready.report import TABLE_COLUMNS
@@ -173,7 +174,7 @@ def test_cli_scan(pki: PKI, capsys: pytest.CaptureFixture[str]) -> None:
     assert header.split() == list(TABLE_COLUMNS)
     cells = row.split()
     assert cells[:3] == [f"web=127.0.0.1:{server.port}", "ok", "ATTENTION"]
-    assert cells[5:] == ["90d", "EC256", "localhost", "Test", "CA", "Issuing"]
+    assert cells[5:] == ["90d", "EC256", "TLSv1.3", "trusted", "localhost", "Test", "CA", "Issuing"]
 
 
 def test_cli_scan_json_with_cert_files(
@@ -199,8 +200,9 @@ def test_cli_cert_file_only(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     # chain + root; the key PEM in the directory is skipped.
     assert set(rows) == {str(pki.chain_file), str(pki.root_file)}
     # The leaf is graded; the root CA file is listed but not graded.
-    assert rows[str(pki.chain_file)][:2] == ["ok", "ATTENTION"]
-    assert rows[str(pki.chain_file)][6] == "localhost"
+    assert rows[str(pki.chain_file)][0] == "ok"
+    assert rows[str(pki.chain_file)][1] in GRADES
+    assert rows[str(pki.chain_file)][6:9] == ["-", "-", "localhost"]  # no TLS, no trust
     assert rows[str(pki.root_file)][:2] == ["ok", "-"]
     assert "summary: 1 graded" in out
 

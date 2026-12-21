@@ -299,3 +299,11 @@ def test_should_fail_with_baseline_only_counts_new_or_worse(tmp_path: Path) -> N
     baseline.hosts["bad.example.test:443"]["manual_renewal"] = "blocker"
     better = diff(baseline, scan.analysis)
     assert better.changed and not should_fail(scan.analysis, "attention", better)
+
+
+def test_html_is_ascii_whatever_the_certificate_says() -> None:
+    leaf = manual(cn="www.münchen.example", sans=["www.münchen.example"])
+    results = [TargetResult(Target("a.test", 443), "ok", chain=[leaf])]
+    analysis = analyze([Subject("a.test:443", leaf, host="a.test")], AS_OF)
+    page = render_html(Scan(results, [], analysis))
+    assert page.isascii() and "www.m&#252;nchen.example" in page

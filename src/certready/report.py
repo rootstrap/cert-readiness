@@ -192,6 +192,8 @@ class Row:
     cert: CertInfo | None
     report: HostReport | None
     detail: str
+    tls_version: str | None = None
+    trusted: bool | None = None
 
     @property
     def grade(self) -> str:
@@ -207,7 +209,8 @@ def rows(scan: Scan) -> Iterator[Row]:
     for r in scan.results:
         label = str(r.target)
         detail = f"{r.tls_version or '?'} {_trust(r.trusted)}" if r.status == "ok" else ""
-        yield Row(label, "tls", r.status, r.error, r.leaf, reports.get(label), detail)
+        report = reports.get(label)
+        yield Row(label, "tls", r.status, r.error, r.leaf, report, detail, r.tls_version, r.trusted)
     for f in scan.files:
         detail = f"{len(f.certs)} cert(s)" if f.status == "ok" else ""
         if f.leaf is not None and f.leaf.is_ca:
@@ -243,6 +246,8 @@ TABLE_COLUMNS = (
     "LEFT",
     "LIFETIME",
     "KEY",
+    "TLS",
+    "TRUST",
     "NAME",
     "ISSUER",
 )
@@ -251,7 +256,7 @@ TABLE_COLUMNS = (
 def _table_cells(row: Row, analysis: Analysis) -> list[str]:
     cert = row.cert
     if cert is None:
-        return [row.label, row.status, "-", "-", "-", "-", "-", "-", row.error or ""]
+        return [row.label, row.status, *["-"] * (len(TABLE_COLUMNS) - 3), row.error or ""]
     return [
         row.label,
         row.status,
@@ -260,6 +265,8 @@ def _table_cells(row: Row, analysis: Analysis) -> list[str]:
         f"{days_left(cert, analysis)}d",
         f"{cert.lifetime_days:g}d",
         _key(cert),
+        row.tls_version or "-",
+        _trust(row.trusted) if row.kind == "tls" else "-",
         cert_name(cert),
         _issuer(cert),
     ]
@@ -597,7 +604,9 @@ def render_html(scan: Scan) -> str:
         f"<script>{_JS}</script>",
         "</body></html>",
     ]
-    return "\n".join(head + table) + "\n"
+    page = "\n".join(head + table) + "\n"
+    # ASCII with character references reads correctly whatever encoding saves it.
+    return page.encode("ascii", "xmlcharrefreplace").decode("ascii")
 
 
 RENDERERS: Mapping[str, Callable[[Scan], str]] = {
