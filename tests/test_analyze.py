@@ -135,6 +135,33 @@ def test_acme_only_issuers_shorten_lifetimes_themselves() -> None:
     assert codes(check_lifetime(Subject("a", late), AS_OF, 100)) == [("lifetime_too_long", "info")]
 
 
+def test_long_lived_cert_from_acme_only_issuer_is_graded_normally() -> None:
+    # ZeroSSL also sells 1-year certificates from its dashboard: not ACME-issued.
+    zerossl = cert(days=365, issuer_org="ZeroSSL", acme_ca="ZeroSSL")
+    findings = check_lifetime(Subject("a", zerossl), AS_OF, 47)
+    assert codes(findings) == [("lifetime_too_long", "blocker")]
+    assert "issues via ACME" not in findings[0].message
+    # Under the limit in force at renewal, but over the target: ATTENTION, not INFO.
+    early = cert(days=120, issued=datetime(2026, 9, 1, tzinfo=timezone.utc))
+    assert codes(check_lifetime(Subject("a", early), AS_OF, 47)) == [
+        ("lifetime_too_long", "attention")
+    ]
+
+
+@pytest.mark.parametrize(
+    "leaf",
+    [
+        cert(days=365, issuer_org="ZeroSSL", acme_ca="ZeroSSL"),
+        cert(days=398, issued=datetime(2026, 3, 1, tzinfo=timezone.utc)),
+    ],
+)
+def test_long_lived_acme_issuer_cert_is_not_ready(leaf: CertInfo) -> None:
+    subject = Subject("x", leaf, host="www.example.test", trusted=True, server="x")
+    report = analyze([subject], AS_OF, 47).hosts[0]
+    assert report.grade == "BLOCKER"
+    assert ("manual_renewal", "attention") in codes(report.findings)
+
+
 def test_lifetime_rejected_at_next_renewal_is_blocker() -> None:
     # Issued before the 200-day rule, expires after 2027-03-15 when only 100 days are allowed.
     old = manual(398, issued=datetime(2026, 3, 1, tzinfo=timezone.utc))
@@ -295,8 +322,10 @@ def test_name_check() -> None:
 def test_manual_renewal_heuristic() -> None:
     assert check_manual_renewal(cert(days=90), AS_OF) == []
     assert check_manual_renewal(manual(90), AS_OF) == []  # short-lived: probably automated
-    # ACME-only issuers are never flagged, even with an odd lifetime.
-    assert check_manual_renewal(cert(days=180), AS_OF) == []
+    # An ACME-only issuer is no excuse for a lifetime no ACME CA issues.
+    findings = check_manual_renewal(cert(days=180), AS_OF)
+    assert codes(findings) == [("manual_renewal", "attention")]
+    assert "Let's Encrypt issues via ACME, but a 180-day lifetime" in findings[0].message
     findings = check_manual_renewal(manual(365), AS_OF)
     assert codes(findings) == [("manual_renewal", "attention")]
     assert "non-ACME issuer DigiCert Inc" in findings[0].message

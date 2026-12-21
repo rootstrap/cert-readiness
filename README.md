@@ -31,12 +31,12 @@ days from 2029-03-15) and a `--target-lifetime` of 47 (default), 100 or 200 days
 
 | Finding | Severity |
 | --- | --- |
-| `lifetime_too_long` | blocker if a like-for-like reissue at expiry would exceed the limit then in force; attention if only longer than the target, or for private/self-signed certs; info for ACME-only CAs, which shorten lifetimes themselves |
+| `lifetime_too_long` | blocker if a like-for-like reissue at expiry would exceed the limit then in force; attention if only longer than the target, or for private/self-signed certs; info for ACME-length (≤ 90-day) certs from ACME-only CAs, which shorten lifetimes themselves |
 | `expired` / `expiring_soon` | blocker when expired or under 7 days left; attention under 14; info under 30 |
 | `weak_key` / `weak_signature` | blocker: RSA < 2048, DSA, EC < 256, SHA-1/MD5 signatures |
 | `self_signed` / `untrusted_ca` | attention: not trusted by the system store (or `--ca-file`) |
 | `name_mismatch` | attention: the host or SNI is not in the certificate's names |
-| `manual_renewal` | attention: lifetime over 90 days from a CA that is not ACME-only; notes certificates in place far longer than the fleet median |
+| `manual_renewal` | attention: lifetime over 90 days, which no ACME CA issues (even from an ACME-only CA); certificates in place over twice the fleet median age are noted in the message, but age alone does not raise the finding |
 | `wildcard`, `shared_cert` | info: one certificate deployed on several hosts |
 
 The summary shows grade counts, % ready, the worst offenders and a renewal workload

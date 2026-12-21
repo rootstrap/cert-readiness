@@ -227,13 +227,15 @@ def check_lifetime(subject: Subject, as_of: datetime, target: int) -> list[Findi
     The next renewal is assumed to happen at expiry (or now, if already expired). Private
     and self-signed certificates are not bound by the CA/B Forum rules, so for them
     exceeding the limit is only ATTENTION. ACME-only CAs shorten lifetimes themselves, so
-    for their certificates this is only INFO.
+    for their ACME-length certificates (at most ``LONG_LIFETIME_DAYS``) this is only INFO;
+    a longer one from such a CA was not ACME-issued and is graded like any other.
     """
     cert = subject.cert
     lifetime = cert.lifetime_days
     renewal = max(cert.not_after, as_of).date()
     limit = max_validity(renewal)
-    if cert.acme_hint == "issuer" and lifetime > min(limit, target):
+    acme_length = cert.acme_hint == "issuer" and lifetime <= LONG_LIFETIME_DAYS
+    if acme_length and lifetime > min(limit, target):
         msg = (
             f"lifetime {lifetime:g}d is over the {min(limit, target)}-day mark, but "
             f"{cert.acme_ca} issues via ACME and shortens lifetimes itself"
@@ -345,15 +347,21 @@ def check_manual_renewal(
 ) -> list[Finding]:
     """Heuristic: a certificate that looks issued and renewed by hand.
 
-    Flagged when the lifetime is longer than ACME CAs issue (over ``LONG_LIFETIME_DAYS``)
-    and the issuer is not an ACME-only CA. Given the fleet's median certificate age
+    Flagged when the lifetime is longer than ACME CAs issue (over ``LONG_LIFETIME_DAYS``),
+    whatever the issuer: an ACME-only CA's certificate that long was obtained another way
+    (e.g. a 1-year certificate from ZeroSSL's dashboard). Given the fleet's median certificate age
     (``as_of - not_before``), a certificate in place more than twice as long as the median
     (and over 90 days) is also noted as renewed far less often than its peers.
     """
-    if cert.acme_hint == "issuer" or cert.lifetime_days <= LONG_LIFETIME_DAYS:
+    if cert.lifetime_days <= LONG_LIFETIME_DAYS:
         return []
     issuer = cert.issuer_org or cert.issuer_cn or cert.issuer
-    if cert.acme_hint == "heuristic":
+    if cert.acme_hint == "issuer":
+        reasons = [
+            f"{cert.acme_ca or issuer} issues via ACME, but a {cert.lifetime_days:g}-day "
+            "lifetime is not ACME-issued"
+        ]
+    elif cert.acme_hint == "heuristic":
         reasons = [f"{issuer} offers ACME, but not with a {cert.lifetime_days:g}-day lifetime"]
     else:
         reasons = [f"{cert.lifetime_days:g}-day lifetime from non-ACME issuer {issuer}"]
