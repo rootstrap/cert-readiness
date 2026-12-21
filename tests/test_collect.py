@@ -10,8 +10,10 @@ from typing import Any
 import pytest
 
 import certready.certinfo
+from certready.analyze import GRADES
 from certready.cli import main
 from certready.collect import collect, inspect
+from certready.report import TABLE_COLUMNS
 from certready.targets import Target
 from helpers import PKI, Server, make_pki, server_context
 
@@ -168,8 +170,11 @@ def test_cli_scan(pki: PKI, capsys: pytest.CaptureFixture[str]) -> None:
         rc = main([*argv, "--sni", "localhost", "-w", "2", "-t", str(TIMEOUT)])
     out = capsys.readouterr().out
     assert rc == 0
-    assert out.startswith(f"web=127.0.0.1:{server.port}  ok  TLSv1.3  trusted  localhost ")
-    assert "issuer=Test CA Issuing" in out and "lifetime=90d key=EC256" in out
+    header, row = out.splitlines()[:2]
+    assert header.split() == list(TABLE_COLUMNS)
+    cells = row.split()
+    assert cells[:3] == [f"web=127.0.0.1:{server.port}", "ok", "ATTENTION"]
+    assert cells[5:] == ["90d", "EC256", "TLSv1.3", "trusted", "localhost", "Test", "CA", "Issuing"]
 
 
 def test_cli_scan_json_with_cert_files(
@@ -187,11 +192,19 @@ def test_cli_cert_file_only(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     pki = make_pki(tmp_path)
     assert main(["scan", "--cert-file", str(tmp_path)]) == 0
     out = capsys.readouterr().out
-    lines = [line for line in out.splitlines() if line.startswith(str(tmp_path))]
-    assert len(lines) == 2  # chain + root; the key PEM in the directory is skipped
-    assert any(line.startswith(f"{pki.chain_file}  ok  2 cert(s)  localhost ") for line in lines)
+    rows = {
+        line.split()[0]: line.split()[1:]
+        for line in out.splitlines()
+        if line.startswith(str(tmp_path))
+    }
+    # chain + root; the key PEM in the directory is skipped.
+    assert set(rows) == {str(pki.chain_file), str(pki.root_file)}
     # The leaf is graded; the root CA file is listed but not graded.
-    assert f"{pki.chain_file}  ok" in out and "summary: 1 graded" in out
+    assert rows[str(pki.chain_file)][0] == "ok"
+    assert rows[str(pki.chain_file)][1] in GRADES
+    assert rows[str(pki.chain_file)][6:9] == ["-", "-", "localhost"]  # no TLS, no trust
+    assert rows[str(pki.root_file)][:2] == ["ok", "-"]
+    assert "summary: 1 graded" in out
 
 
 def test_cli_bad_ca_file(pki: PKI, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -230,8 +243,11 @@ def test_cli_scan_grades_and_target_lifetime(pki: PKI, capsys: pytest.CaptureFix
     assert ready["hosts"][0]["label"] == f"127.0.0.1:{server.port}"
     assert ready["hosts"][0]["host"] == "localhost"
     lines = out.splitlines()
-    assert lines[0].endswith("  ATTENTION")
-    assert lines[1].startswith("    attention lifetime_too_long: lifetime 90d")
+    assert lines[1].split()[2] == "ATTENTION"
+    assert lines[lines.index("findings:") + 1].split() == [f"127.0.0.1:{server.port}", "ATTENTION"]
+    assert lines[lines.index("findings:") + 2].startswith(
+        "    attention lifetime_too_long: lifetime 90d"
+    )
     assert "summary: 1 graded (0 READY, 1 ATTENTION, 0 BLOCKER), 0% ready" in out
     assert "target 47d" in out
 

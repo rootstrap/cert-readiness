@@ -41,7 +41,69 @@ days from 2029-03-15) and a `--target-lifetime` of 47 (default), 100 or 200 days
 
 The summary shows grade counts, % ready, the worst offenders and a renewal workload
 estimate: renewals per year for each distinct certificate at its current lifetime and at
-47 days, overall and for the manual-looking ones. `--json` adds all of this under `analysis`.
+47 days, overall and for the manual-looking ones. The JSON report has all of this under `analysis`.
+
+### Reports
+
+```sh
+certready scan -f fleet.txt                                  # plain table (default)
+certready scan -f fleet.txt --format html -o report.html     # one self-contained page
+certready scan -f fleet.txt --format csv -o certs.csv        # one row per target or file
+certready scan -f fleet.txt --json                           # same as --format json
+```
+
+- **table**: one aligned row per target and certificate file, the findings per host, then
+  the fleet summary. Control characters from certificate fields are shown as escapes
+  (`\x1b`, `\n`) so a hostile certificate cannot rewrite terminal output.
+- **json**: `targets`, `files` and `analysis` (plus `baseline` when comparing).
+- **csv**: one row per target or file; findings as `code:severity` joined by `;`. Cells
+  starting with `=`, `+`, `-` or `@` (after any spaces) get a leading `'` so spreadsheets
+  do not run them as formulas; control characters are escaped as in the table.
+- **html**: a single file with inline CSS and a small inline script for sorting (click a
+  column header). It has the fleet summary and the full table, and loads nothing external.
+
+### Baselines and CI
+
+```sh
+certready scan -f fleet.txt --save-baseline baseline.json
+certready scan -f fleet.txt --baseline baseline.json --fail-on attention
+certready scan -f fleet.txt --baseline state.json --save-baseline state.json   # rolling
+```
+
+`--save-baseline FILE` writes the JSON report; any earlier `--json` output also works as a
+baseline. `--baseline FILE` compares findings by host and finding code:
+
+- **new**: findings missing from the baseline (all findings of a newly listed host count).
+- **changed**: the severity differs (messages are ignored, since they include day counts).
+- **fixed**: a host graded in both scans no longer has the finding.
+
+Hosts in the baseline that were not graded this time (unreachable or no longer listed) are
+listed separately; their findings are not reported as fixed.
+
+`--fail-on blocker|attention` sets the exit code for CI and scheduled jobs. Without a
+baseline, any finding at least that severe fails. With `--baseline`, only new or worsened
+findings that severe count, so a scheduled run alerts on changes rather than on known
+debt. Unreachable targets have no findings, so they never trigger `--fail-on`; with a
+baseline they are listed under "not graded this time". The report is always written first.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | scan completed (and `--fail-on` not reached) |
+| 1 | `--fail-on` threshold reached |
+| 2 | usage or input error: bad arguments, targets, CA file, baseline, or output path |
+
+### Remediation guidance
+
+```sh
+certready explain                    # everything
+certready explain manual_renewal     # one finding code
+certready explain acme iis appliances internal-ca shorten
+```
+
+`explain` prints practical guidance for every finding code. It also covers ACME clients
+(certbot, acme.sh, win-acme, Posh-ACME, cert-manager), IIS and appliances, internal CA
+automation (step-ca, AD CS) and when to shorten lifetimes. It only prints text and never
+changes anything.
 
 ## Development
 
