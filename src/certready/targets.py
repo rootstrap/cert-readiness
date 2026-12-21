@@ -5,6 +5,7 @@ Validation is purely syntactic; no DNS lookups or connections happen here.
 
 from __future__ import annotations
 
+import codecs
 import ipaddress
 import re
 from collections.abc import Iterable, Iterator, Sequence
@@ -52,7 +53,8 @@ class Target:
 def parse_port(text: str) -> int:
     """Parse a single TCP port number (1-65535)."""
     text = text.strip()
-    if not text.isdigit() or not 1 <= int(text) <= 65535:
+    # ASCII digits only: str.isdigit() also accepts e.g. "²", which int() rejects.
+    if not re.fullmatch(r"[0-9]{1,5}", text) or not 1 <= int(text) <= 65535:
         raise TargetError(f"invalid port {text!r}: expected a number between 1 and 65535")
     return int(text)
 
@@ -166,9 +168,18 @@ def read_target_file(path: str | Path) -> list[tuple[str, str]]:
     Returns ``(spec, "file:line")`` pairs so errors can point at the offending line.
     """
     try:
-        text = Path(path).read_text(encoding="utf-8-sig")
+        data = Path(path).read_bytes()
     except OSError as exc:
         raise TargetError(f"cannot read targets file {str(path)!r}: {exc.strerror}") from exc
+    # Windows PowerShell 5.1 writes UTF-16 (with a BOM) by default for `>` and Out-File.
+    is_utf16 = data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+    try:
+        text = data.decode("utf-16" if is_utf16 else "utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise TargetError(
+            f"cannot read targets file {str(path)!r}: not valid UTF-8 or UTF-16 text "
+            f"(byte offset {exc.start})"
+        ) from exc
     specs = []
     for lineno, line in enumerate(text.splitlines(), start=1):
         line = line.split("#", 1)[0].strip()

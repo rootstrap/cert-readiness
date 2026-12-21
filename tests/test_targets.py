@@ -37,7 +37,7 @@ def test_parse_ports_common() -> None:
     assert set(COMMON_PORTS) == {8443, 636, 993, 995, 465, 3389}
 
 
-@pytest.mark.parametrize("bad", ["0", "65536", "abc", "-1", "443x", "1.5"])
+@pytest.mark.parametrize("bad", ["0", "65536", "abc", "-1", "443x", "1.5", "²", "١٢٣", "000443"])
 def test_parse_ports_rejects_invalid(bad: str) -> None:
     with pytest.raises(TargetError, match="invalid port"):
         parse_ports(bad)
@@ -195,6 +195,21 @@ def test_read_target_file_handles_bom_and_crlf(tmp_path: Path) -> None:
     assert [spec for spec, _ in read_target_file(path)] == ["a.example", "b.example"]
 
 
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be"])
+def test_read_target_file_utf16_with_bom(tmp_path: Path, encoding: str) -> None:
+    path = tmp_path / "t.txt"
+    bom = {"utf-16-le": "\ufeff", "utf-16-be": "\ufeff"}.get(encoding, "")
+    path.write_bytes((bom + "a.example\r\nweb=b.example:8443\r\n").encode(encoding))
+    assert [spec for spec, _ in read_target_file(path)] == ["a.example", "web=b.example:8443"]
+
+
+def test_read_target_file_rejects_undecodable_bytes(tmp_path: Path) -> None:
+    path = tmp_path / "t.txt"
+    path.write_bytes(b"a.example\n\xff\xffbad\n")
+    with pytest.raises(TargetError, match="not valid UTF-8 or UTF-16"):
+        read_target_file(path)
+
+
 def test_missing_file(tmp_path: Path) -> None:
     with pytest.raises(TargetError, match="cannot read targets file"):
         read_target_file(tmp_path / "nope.txt")
@@ -265,6 +280,19 @@ def test_cli_scan_refuses_large_network(capsys: pytest.CaptureFixture[str]) -> N
 def test_cli_scan_allow_large(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["scan", "10.0.0.0/23", "--allow-large", "--list-targets"]) == 0
     assert len(capsys.readouterr().out.splitlines()) == 510
+
+
+def test_cli_scan_undecodable_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "t.txt"
+    path.write_bytes(b"\x80\x81\n")
+    assert main(["scan", "-f", str(path)]) == 2
+    assert "certready: error: cannot read targets file" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [["a.example", "-p", "²"], ["host:²"]])
+def test_cli_scan_non_ascii_port(argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["scan", *argv]) == 2
+    assert "invalid port" in capsys.readouterr().err
 
 
 def test_cli_scan_bad_port(capsys: pytest.CaptureFixture[str]) -> None:
